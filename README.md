@@ -66,7 +66,8 @@ Four tables, all in this project's own `public` schema — bring your own
 | `organization` | Tenant — one phone number, one Twilio account. | `id`, `name`, `twilio_phone_number`, `twilio_account_id`, `twilio_auth_token_enc` (pgcrypto-encrypted) |
 | `squad` | Squad identity — which org, which type (e.g. inbound/outbound, free text not enum). **Not versioned.** | `id`, `organization_id`, `type`, `name`, `is_active` |
 | `squad_node` | One version of one node in a squad's handoff graph. **Append-only versioned** — an edit is a new row, never `UPDATE`. | `id`, `squad_id`, `node_key`, `version`, `role_message`, `task_messages` (jsonb), `functions` (jsonb array of tool names), `context_strategy` |
-| `tool` | One version of one tool, shared across an org's squads. Same append-only versioning. | `id`, `organization_id`, `name`, `version`, `description`, `parameters` (jsonb, LLM-facing schema), `handler_kind` (`'transition'`\|`'custom'`), `target_node_key`, `config` (jsonb, handler-internal, NOT shown to the LLM) |
+| `tool` | One version of one tool, shared across an org's squads. Same append-only versioning. | `id`, `organization_id`, `name`, `version`, `description`, `parameters` (jsonb, LLM-facing schema), `handler_kind` (`'transition'`\|`'human_handoff'`\|`'rest_api'`), `target_node_key`, `config` (jsonb, handler-internal, NOT shown to the LLM) |
+| `call_usage` | Cost log — one row per call, written at hangup. Not versioned. | `id`, `call_sid`, `organization_id`, `stt_audio_seconds`, `tts_characters`, `llm_prompt_tokens`, `llm_completion_tokens`, `cost_usd` |
 
 "Current" version of a node/tool = highest `version` for that name, fetched
 via a Postgres `DISTINCT ON` query — never mutated in place. Full history
@@ -82,28 +83,94 @@ unchanged files are a no-op, an edit inserts exactly one new version.
 
 **A handoff is just a tool call.** There's no separate "handoff" mechanism —
 when the LLM decides to move the conversation elsewhere, it calls a
-function like `go_to_booking`. For a pure handoff
-(`tool.handler_kind == 'transition'`), one generic handler in
-`flows/handlers.py` covers it — zero custom code, just reads
-`target_node_key` from the tool row. Only `'custom'` tools (real work, e.g.
-`transfer_to_human`) need an actual Python function, resolved by name from
-a small registry — and even then, per-organization *configuration* (like a
-transfer destination number) lives in the DB (`tool.config`), not
-hardcoded — the registry entry is a **factory** that takes that config and
-returns the actual handler, so the same code serves every organization
-differently.
+function like `go_to_booking`. Three `handler_kind`s exist, all resolved
+generically (by kind, not by tool name — a tool named anything can use any
+kind, zero code changes needed):
 
-**`transfer_to_human`** (built-in example custom tool) redirects the *live*
-call away from this pipeline entirely, via Twilio's REST API
-(`calls(call_sid).update(twiml='<Dial>...')`) — not a same-pipeline node
-swap. No Twilio credentials needed for the destination number itself, it's
-just a phone number; Twilio dials out to it using the credentials of the
-account already handling the call. Needs call-specific context (`call_sid`
-+ that org's Twilio credentials) a node-swap handler doesn't — stashed on
-`flow_manager.call_context` by `servers/twilio_server.py` right after
-constructing `FlowManager`. Once Twilio redirects the call, it closes our
-Media Stream, which ends the pipeline — the end-of-call report fires the
-same as a normal hangup, no special-casing needed.
+- **`'transition'`** — a pure handoff, no external call at all. One generic
+  handler in `flows/handlers.py` reads `target_node_key` and swaps the
+  conversation to that node. In the admin UI these aren't created via the
+  Tools page — dragging a connection between two nodes on a squad's diagram
+  creates (or re-versions) the transition tool and attaches it to the
+  source node automatically.
+- **`'human_handoff'`** — redirects the *live* call away from this
+  pipeline entirely, via Twilio's REST API
+  (`calls(call_sid).update(twiml='<Dial>...')`), to `tool.config.transfer_number`.
+  No Twilio credentials needed for the destination number itself, it's
+  just a phone number; Twilio dials out to it using the credentials of the
+  account already handling the call. Needs call-specific context
+  (`call_sid` + that org's Twilio credentials) a node-swap handler
+  doesn't — stashed on `flow_manager.call_context` by
+  `servers/twilio_server.py` right after constructing `FlowManager`. Once
+  Twilio redirects the call, it closes our Media Stream, which ends the
+  pipeline — the end-of-call report fires the same as a normal hangup, no
+  special-casing needed.
+- **`'rest_api'`** — calls an external HTTP API with the LLM's
+  function-call arguments as the JSON body (or query params for
+  GET/DELETE). `tool.config`: `{"url", "method", "headers", "auth":
+  {"type": "none"|"basic"|"bearer"|"api_key", ...}}` — this is the generic
+  "do real work" tool; most integrations (check availability, book
+  something, look up an order) need nothing but a `tool` row, no Python.
+  Runs off the event loop (`asyncio.to_thread`) since `requests` is
+  blocking and this happens mid-call.
+
+Both `'human_handoff'` and `'rest_api'` stay on the current node (no
+`target_node_key`) — only `'transition'` moves the conversation.
+
+## Admin API (auth + org/squad/tool CRUD)
+
+This is a self-hosted, single-operator instance — one master-admin login,
+no per-organization user accounts. `LOGIN_EMAIL`/`LOGIN_PASSWORD`/
+`LOGIN_CODE` (a static 6-digit code, not TOTP) in `.env` are the only
+credentials; `POST /api/auth/login` checks them and sets two httpOnly
+cookies — a 15-minute access token and a 7-day refresh token (`JWT_SECRET`
+in `.env` signs both). `POST /api/auth/refresh` rotates both from the
+refresh cookie; `POST /api/auth/logout` clears them. Every other `/api/*`
+route (`servers/admin_api.py`) requires a valid access-token cookie via
+the `require_admin` FastAPI dependency — that's also now required on
+`/voice/admin/connect/{organization_id}`.
+
+`/api/organizations` (list/create), `/api/organizations/{id}/twilio` (set
+credentials) + `/api/organizations/{id}/twilio/connect` (point the
+webhook — same operation as `/voice/admin/connect`), `/api/organizations/
+{id}/squads`, `/api/squads/{id}/nodes`, `/api/organizations/{id}/tools`
+cover what the admin frontend needs to list orgs and create
+squads/nodes/tools. Full request/response shapes: `/docs` (Swagger,
+built into FastAPI, no extra work).
+
+## Admin UI (`frontend/`)
+
+A React + Vite SPA, independent of the backend (its own `package.json`,
+talks to `/api/*` over `fetch` with `credentials: 'include'` for the
+cookie session). CORS is locked to `http://localhost:5173` plus
+`ADMIN_UI_ORIGIN` (`.env`) for a real deployment.
+
+```bash
+cd frontend
+npm install
+cp .env.example .env   # VITE_API_BASE_URL, defaults to http://localhost:8765
+npm run dev             # -> http://localhost:5173
+```
+
+Sidebar-based, real routes (`react-router-dom`, not view-state toggling):
+organizations list at `/`, then per-organization `/organizations/:id/{squads,tools,twilio}`.
+The squads section is a visual node/edge editor (`@xyflow/react`) —
+clicking a node loads it into an editable side panel (Save only appears
+once something's actually changed); **dragging a connection between two
+nodes creates a `'transition'` tool** (prompts for the reason, which
+becomes the tool's LLM-facing `description`) instead of using a form.
+`'human_handoff'`/`'rest_api'` tools are created on the Tools page.
+
+## Cost tracking
+
+`flows/usage.py`'s `UsageTracker` is attached to every call's pipeline as
+an observer — it reads the same `MetricsFrame`s pipecat's own
+`enable_usage_metrics=True` already produces (STT seconds, TTS characters,
+LLM prompt/completion tokens), prices them against a `PRICING` dict of
+OpenAI list rates, and `servers/twilio_server.py` writes one `call_usage`
+row per call at hangup. `PRICING` is hardcoded to the models this repo
+uses by default (`gpt-4o-mini`, `gpt-4o-transcribe`, `gpt-4o-mini-tts`) —
+update it if you change models or rates drift.
 
 ## End-of-call reports
 
@@ -125,13 +192,15 @@ Docker instead.
 ```bash
 uv venv --python 3.12 .venv && source .venv/bin/activate
 uv pip install -r requirements.txt python-dotenv
-cp .env.example .env   # add OPENAI_API_KEY
+cp .env.example .env   # add OPENAI_API_KEY, LOGIN_EMAIL/LOGIN_PASSWORD/LOGIN_CODE, JWT_SECRET
 
 docker run -d --name pipecat-pg -e POSTGRES_PASSWORD=pipecat_dev \
   -e POSTGRES_DB=pipecat -p 5434:5432 postgres:17
 
 # in .env: DATABASE_URL=postgresql+psycopg://postgres:pipecat_dev@localhost:5434/pipecat
 #          SECRETS_ENCRYPTION_KEY=<any value, used to encrypt/decrypt twilio_auth_token_enc>
+#          JWT_SECRET=<openssl rand -hex 32>
+#          LOGIN_EMAIL / LOGIN_PASSWORD / LOGIN_CODE=<pick your own admin login>
 
 alembic upgrade head   # creates organization/squad/squad_node/tool
 
@@ -188,12 +257,11 @@ that ceiling.
 
 ## Not built yet
 
-- Auth on any of the `/voice/*` routes (TODO comment in `servers/
-  twilio_server.py`) — fine for local/POC testing, not fine before this
-  touches anything real.
-- Only `handler_kind='transition'` and `'custom'` (with one example,
-  `transfer_to_human`) exist — real "does actual work" tools (checking
-  availability, booking something) need their own handler added to
-  `flows/handlers.py`'s `CUSTOM_TOOL_HANDLERS` registry.
+- `/voice/call` and `/voice/ws` stay unauthenticated by necessity (Twilio
+  can't carry our cookie) — everything else (`/api/*`, `/voice/admin/
+  connect`) requires the master-admin login now.
+- `frontend/` — a React + Vite admin SPA — covers organizations, squads
+  (visual node/edge editor), tools, and Twilio connect. See "Admin API"
+  above and `frontend/`'s own structure.
 - Multiple organizations/squad-types tested only with one dummy org so far.
 - Deepgram/Cartesia (lower-latency STT/TTS) — currently OpenAI-only.

@@ -10,6 +10,17 @@ from models import Tool
 from repositories._helpers import row_to_dict, rows_to_dicts
 
 
+def list_latest_tools_for_organization(session, organization_id: str) -> list[dict]:
+    """The current (highest-version) row for every tool this org has."""
+    rows = session.execute(
+        select(Tool)
+        .where(Tool.organization_id == organization_id)
+        .distinct(Tool.name)
+        .order_by(Tool.name, Tool.version.desc())
+    ).scalars().all()
+    return rows_to_dicts(rows)
+
+
 def get_latest_tools_by_names(session, organization_id: str, names: list[str]) -> list[dict]:
     """The current (highest-version) row for each of the given tool names."""
     if not names:

@@ -8,15 +8,18 @@ Run (needs an ngrok tunnel pointed at this server for local dev):
 Routes are namespaced under /voice/ (provider-agnostic — pipecat supports
 several telephony providers, not just Twilio; keeps room to add another
 without a URL-scheme rename):
-    POST /voice/call              — Twilio's voice webhook (TwiML)
-    WS   /voice/ws                — Twilio Media Stream (the actual audio)
+    POST /voice/call              — Twilio's voice webhook (TwiML). Twilio
+        can't carry our auth cookie, so this stays unauthenticated by
+        necessity — it only ever returns TwiML, never data.
+    WS   /voice/ws                — Twilio Media Stream (the actual audio). Same.
     POST /voice/admin/connect/{organization_id} — points that organization's
         Twilio number's voice webhook at this server, via Twilio's REST API
         (same mechanism Vapi's dashboard uses under the hood — plain
-        Account SID + Auth Token, not OAuth)
+        Account SID + Auth Token, not OAuth). Requires admin auth.
 
-TODO: none of these routes are authenticated yet — fine for local/POC
-testing, NOT fine before this touches anything real. Add before deploying.
+Admin API (auth + organizations/squads/tools CRUD) lives in servers/auth.py
+and servers/admin_api.py, mounted onto this same app under /api/ — see
+those modules for the full route list and Swagger at /docs.
 """
 
 import datetime
@@ -28,10 +31,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, Request, WebSocket
+from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
 from loguru import logger
-from twilio.rest import Client as TwilioClient
 
 from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.flows import FlowManager
@@ -49,21 +52,36 @@ from pipecat.services.openai.tts import OpenAITTSService
 from pipecat.transports.websocket.fastapi import FastAPIWebsocketParams, FastAPIWebsocketTransport
 from pipecat.workers.runner import WorkerRunner
 
-from config import PUBLIC_BASE_URL
+from config import ADMIN_UI_ORIGIN, PUBLIC_BASE_URL
 from db import session_scope
 from flows import reports as reports_module
 from flows.builder import build_flow
+from flows.usage import UsageTracker
 from repositories import nodes as nodes_repo
 from repositories import organizations as organizations_repo
 from repositories import squads as squads_repo
 from repositories import tools as tools_repo
+from repositories import usage as usage_repo
+from servers.admin_api import connect_organization_twilio
+from servers.admin_api import router as admin_router
+from servers.auth import require_admin
+from servers.auth import router as auth_router
 
 load_dotenv(override=True)
 
 logger.remove(0)
 logger.add(sys.stderr, level="DEBUG")
 
-app = FastAPI()
+app = FastAPI(title="pipecat-voice admin API")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173"] + ([ADMIN_UI_ORIGIN] if ADMIN_UI_ORIGIN else []),
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+app.include_router(auth_router)
+app.include_router(admin_router)
 
 
 @app.post("/voice/call")
@@ -167,9 +185,11 @@ async def websocket_endpoint(websocket: WebSocket):
         ]
     )
 
+    usage_tracker = UsageTracker()
     worker = PipelineWorker(
         pipeline,
         params=PipelineParams(enable_metrics=True, enable_usage_metrics=True),
+        observers=[usage_tracker],
     )
 
     flow_manager = FlowManager(
@@ -208,34 +228,14 @@ async def websocket_endpoint(websocket: WebSocket):
         )
         reports_module.send_report(report)
 
+        with session_scope() as session:
+            usage_repo.insert_call_usage(
+                session, call_sid=call_sid, organization_id=organization_id, **usage_tracker.totals()
+            )
+
 
 @app.post("/voice/admin/connect/{organization_id}")
-async def connect_twilio(organization_id: str):
-    """Points an organization's Twilio number's voice webhook at this
-    server — same mechanism Vapi's dashboard uses under the hood (Twilio
-    REST API, not OAuth): given the account SID/auth token, call
-    IncomingPhoneNumbers(sid).update(voice_url=...). Run once per number
-    whenever PUBLIC_BASE_URL changes (e.g. a new ngrok tunnel)."""
-    if not PUBLIC_BASE_URL:
-        raise HTTPException(500, "PUBLIC_BASE_URL is not set in .env")
-
-    with session_scope() as session:
-        twilio_config = organizations_repo.get_organization_twilio_config(session, organization_id)
-    if not twilio_config or not twilio_config["account_sid"] or not twilio_config["auth_token"]:
-        raise HTTPException(404, f"No Twilio credentials on file for organization {organization_id!r}")
-
-    client = TwilioClient(twilio_config["account_sid"], twilio_config["auth_token"])
-    matches = client.incoming_phone_numbers.list(phone_number=twilio_config["phone_number"], limit=1)
-    if not matches:
-        raise HTTPException(
-            404, f"Number {twilio_config['phone_number']} not found on this Twilio account"
-        )
-
-    voice_url = f"{PUBLIC_BASE_URL}/voice/call"
-    client.incoming_phone_numbers(matches[0].sid).update(voice_url=voice_url, voice_method="POST")
-    logger.info(f"{organization_id}: {twilio_config['phone_number']} voice webhook -> {voice_url}")
-    return {
-        "organization_id": organization_id,
-        "phone_number": twilio_config["phone_number"],
-        "voice_url": voice_url,
-    }
+async def connect_twilio(organization_id: str, _: None = Depends(require_admin)):
+    """Kept for scripted/local use; servers/admin_api.py exposes the same
+    operation under /api/organizations/{id}/twilio/connect for the UI."""
+    return connect_organization_twilio(organization_id)

@@ -58,7 +58,7 @@ TOOL_ROWS = [
     {"name": "finish_call", "description": "...", "parameters": _EMPTY_PARAMS,
      "handler_kind": "transition", "target_node_key": "end"},
     {"name": "transfer_to_human", "description": "...", "parameters": _EMPTY_PARAMS,
-     "handler_kind": "custom", "config": {"transfer_number": "+15550001111"}},
+     "handler_kind": "human_handoff", "config": {"transfer_number": "+15550001111"}},
 ]
 
 
@@ -84,8 +84,8 @@ def main():
     _, next_node = asyncio.run(booking_fn.handler({}, None))
     assert next_node is node_by_key["booking"], "go_to_booking should resolve to the booking node"
 
-    # Confirm the custom transfer_to_human handler is wired with its config
-    # (not actually calling Twilio here — no live call_context).
+    # Confirm the human_handoff transfer_to_human handler is wired with its
+    # config (not actually calling Twilio here — no live call_context).
     transfer_fn = next(f for f in node_by_key["faq"]["functions"] if f.name == "transfer_to_human")
     assert callable(transfer_fn.handler)
 

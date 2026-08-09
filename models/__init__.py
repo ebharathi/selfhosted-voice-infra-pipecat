@@ -14,6 +14,7 @@ from sqlalchemy import (
     ForeignKeyConstraint,
     Integer,
     LargeBinary,
+    Numeric,
     PrimaryKeyConstraint,
     Text,
     UniqueConstraint,
@@ -127,4 +128,26 @@ class Tool(Base):
     handler_kind: Mapped[str] = mapped_column(Text, nullable=False)
     target_node_key: Mapped[Optional[str]] = mapped_column(Text)
     config: Mapped[Optional[dict]] = mapped_column(JSONB)
+    created_at: Mapped[datetime.datetime] = mapped_column(DateTime(True), nullable=False, server_default=text("now()"))
+
+
+class CallUsage(Base):
+    """Cost log — one row per call, written once at hangup from pipecat's
+    own usage metrics (see flows/usage.py). Not versioned, just a log.
+    """
+
+    __tablename__ = "call_usage"
+    __table_args__ = (
+        PrimaryKeyConstraint("id", name="call_usage_pkey"),
+        ForeignKeyConstraint(["organization_id"], ["organization.id"], name="call_usage_organization_id_fkey"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, server_default=text("gen_random_uuid()"))
+    call_sid: Mapped[str] = mapped_column(Text, nullable=False)
+    organization_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    stt_audio_seconds: Mapped[float] = mapped_column(Numeric, nullable=False, server_default=text("0"))
+    tts_characters: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    llm_prompt_tokens: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    llm_completion_tokens: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    cost_usd: Mapped[float] = mapped_column(Numeric, nullable=False, server_default=text("0"))
     created_at: Mapped[datetime.datetime] = mapped_column(DateTime(True), nullable=False, server_default=text("now()"))

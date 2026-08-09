@@ -9,7 +9,7 @@ testable without a live DB (see repositories.nodes.get_latest_nodes_for_squad
 from pipecat.flows import FlowManager, NodeConfig
 from pipecat.flows.types import ContextStrategy, ContextStrategyConfig, FlowsFunctionSchema
 
-from flows.handlers import CUSTOM_TOOL_HANDLERS, make_transition_handler
+from flows.handlers import HANDLER_FACTORIES, make_transition_handler
 
 
 def _function_schema_from_tool(tool_row: dict, node_by_key: dict[str, NodeConfig]) -> FlowsFunctionSchema:
@@ -17,10 +17,8 @@ def _function_schema_from_tool(tool_row: dict, node_by_key: dict[str, NodeConfig
 
     if tool_row["handler_kind"] == "transition":
         handler = make_transition_handler(tool_row["target_node_key"], node_by_key)
-    elif tool_row["handler_kind"] == "custom":
-        # missing entry = loud KeyError, not silent no-op
-        make_handler = CUSTOM_TOOL_HANDLERS[tool_row["name"]]
-        handler = make_handler(tool_row.get("config") or {})
+    elif tool_row["handler_kind"] in HANDLER_FACTORIES:
+        handler = HANDLER_FACTORIES[tool_row["handler_kind"]](tool_row.get("config") or {})
     else:
         raise ValueError(f"Unknown handler_kind {tool_row['handler_kind']!r} for tool {tool_row['name']!r}")
 
