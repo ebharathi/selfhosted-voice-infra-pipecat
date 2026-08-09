@@ -1,0 +1,7 @@
+{
+  "name": "go_to_booking",
+  "description": "Call this when the caller wants to book an appointment.",
+  "parameters": {"type": "object", "properties": {}, "required": []},
+  "handler_kind": "transition",
+  "target_node_key": "booking"
+}

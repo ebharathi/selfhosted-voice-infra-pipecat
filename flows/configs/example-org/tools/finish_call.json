@@ -1,0 +1,7 @@
+{
+  "name": "finish_call",
+  "description": "Call this once the caller confirms there's nothing else they need.",
+  "parameters": {"type": "object", "properties": {}, "required": []},
+  "handler_kind": "transition",
+  "target_node_key": "end"
+}

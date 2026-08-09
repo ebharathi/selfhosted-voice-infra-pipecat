@@ -1,0 +1,12 @@
+{
+  "node_key": "greeting",
+  "is_start": true,
+  "role_message": "You are a friendly AI receptionist answering an inbound phone call. Keep responses short and conversational since they're spoken aloud. Avoid emojis, bullet points, or any formatting that can't be spoken.",
+  "task_messages": [
+    {
+      "role": "developer",
+      "content": "Greet the caller and ask whether they'd like to book an appointment or have a general question."
+    }
+  ],
+  "functions": ["go_to_booking", "go_to_faq"]
+}

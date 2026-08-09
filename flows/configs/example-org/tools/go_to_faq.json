@@ -1,0 +1,7 @@
+{
+  "name": "go_to_faq",
+  "description": "Call this when the caller has a general question, not a booking request.",
+  "parameters": {"type": "object", "properties": {}, "required": []},
+  "handler_kind": "transition",
+  "target_node_key": "faq"
+}

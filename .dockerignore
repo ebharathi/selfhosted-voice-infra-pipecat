@@ -1,0 +1,7 @@
+.venv/
+.env
+pipecat-src/
+__pycache__/
+*.pyc
+.git/
+tests/

@@ -1,0 +1,9 @@
+{
+  "name": "transfer_to_human",
+  "description": "Call this if the caller explicitly asks to speak to a person, or if you genuinely can't help with what they need.",
+  "parameters": {"type": "object", "properties": {}, "required": []},
+  "handler_kind": "custom",
+  "config": {
+    "transfer_number": "REPLACE_ME_+1XXXXXXXXXX"
+  }
+}

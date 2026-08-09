@@ -1,0 +1,9 @@
+pipecat-ai[openai,websocket]==1.7.0
+python-dotenv==1.0.1
+fastapi==0.141.1
+uvicorn[standard]==0.52.1
+python-multipart==0.0.32
+twilio==9.10.9
+SQLAlchemy==2.0.37
+psycopg[binary]==3.2.4
+alembic==1.14.1

@@ -1,0 +1,10 @@
+{
+  "node_key": "faq",
+  "task_messages": [
+    {
+      "role": "developer",
+      "content": "Answer general questions about the business (hours: Mon-Fri 9am-5pm). If the caller asks to speak to a person, or you genuinely can't help, call transfer_to_human. Otherwise, once answered, ask if there's anything else. If not, call finish_call."
+    }
+  ],
+  "functions": ["finish_call", "transfer_to_human"]
+}

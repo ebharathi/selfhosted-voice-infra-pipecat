@@ -1,0 +1,4 @@
+{
+  "_comment": "folder-slug -> real organization.id (uuid). 'example-org' below is a PLACEHOLDER — replace with a real seeded id before running sync_flows.py.",
+  "example-org": "e89c5dba-b19c-423d-9c6d-c08783e03633"
+}

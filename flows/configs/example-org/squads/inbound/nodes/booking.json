@@ -1,0 +1,10 @@
+{
+  "node_key": "booking",
+  "task_messages": [
+    {
+      "role": "developer",
+      "content": "Ask for their name and preferred day for the appointment. Once you have both, confirm the details back to them, then ask if there's anything else. If not, call finish_call."
+    }
+  ],
+  "functions": ["finish_call"]
+}

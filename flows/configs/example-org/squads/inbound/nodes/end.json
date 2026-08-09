@@ -1,0 +1,8 @@
+{
+  "node_key": "end",
+  "task_messages": [
+    {"role": "developer", "content": "Thank the caller and say goodbye."}
+  ],
+  "functions": [],
+  "post_actions": [{"type": "end_conversation"}]
+}
